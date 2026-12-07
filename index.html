@@ -37,9 +37,9 @@ const CONFIG = {
   wsUrl: 'ws://localhost:21213/',   // локальний WebSocket TikFinity
   maxBugs: 60,                       // максимум жуків на екрані
   idleMinutes: 10,                   // жук зникає, якщо людина мовчить стільки хвилин
-  baseSize: 18,                      // стартовий розмір жука
-  maxSize: 95,                       // максимальний розмір
-  bossSize: 50,                      // з якого розміру жук отримує корону
+  baseSize: 26,                      // стартовий розмір жука
+  maxSize: 120,                      // максимальний розмір
+  bossSize: 60,                      // з якого розміру жук отримує корону
   eatCooldownSec: 20,                // як часто одна людина може «їсти»
   bigGiftCoins: 100,                 // подарунок від стількох монет = жук стає мисливцем
   eatRegex: /(з['’ʼ`]?їст|зїст|з'ест|съест|сьест|!eat|!їж|!ешь)/i,
@@ -65,10 +65,13 @@ const ctx = cv.getContext('2d');
 let W = 0, H = 0, DPR = 1;
 function resize() {
   DPR = window.devicePixelRatio || 1;
-  W = window.innerWidth; H = window.innerHeight;
-  cv.width = W * DPR; cv.height = H * DPR;
-  cv.style.width = W + 'px'; cv.style.height = H + 'px';
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // масштаб: на полотні 1080px жуки й написи вдвічі більші, щоб їх було видно з телефона
+  const SCALE = Math.max(1, window.innerWidth / 540);
+  const PW = window.innerWidth, PH = window.innerHeight;
+  W = PW / SCALE; H = PH / SCALE;
+  cv.width = PW * DPR; cv.height = PH * DPR;
+  cv.style.width = PW + 'px'; cv.style.height = PH + 'px';
+  ctx.setTransform(DPR * SCALE, 0, 0, DPR * SCALE, 0, 0);
 }
 window.addEventListener('resize', resize); resize();
 
