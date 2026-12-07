@@ -89,7 +89,7 @@ function getBug(id, name) {
     if (bugs.size >= CONFIG.maxBugs) removeOldest();
     b = {
       id, name: name || id, hue: hashHue(id),
-      x: rnd(60, W - 60), y: rnd(60, H - 60), a: rnd(0, Math.PI * 2),
+      x: rnd(60, W - 60), y: rnd(60, fieldBottom() - 60), a: rnd(0, Math.PI * 2),
       speed: rnd(40, 70), size: CONFIG.baseSize, targetSize: CONFIG.baseSize,
       phase: rnd(0, 10), lastSeen: now(), bubble: null, bubbleUntil: 0,
       hunting: null, huntUntil: 0, lastEat: -999, stunnedUntil: 0,
@@ -334,12 +334,12 @@ function tick() {
     } else {
       b.a += rnd(-1, 1) * dt * 2.5;
       const m = 70;
-      if (b.x < m || b.x > W - m || b.y < m || b.y > H - m)
-        b.a += angDiff(b.a, Math.atan2(H / 2 - b.y, W / 2 - b.x)) * Math.min(1, dt * 3);
+      if (b.x < m || b.x > W - m || b.y < m || b.y > fieldBottom() - m)
+        b.a += angDiff(b.a, Math.atan2(fieldBottom() / 2 - b.y, W / 2 - b.x)) * Math.min(1, dt * 3);
     }
     b.phase += dt * (sp / 60);
     b.x = Math.max(10, Math.min(W - 10, b.x + Math.cos(b.a) * sp * dt));
-    b.y = Math.max(10, Math.min(H - 10, b.y + Math.sin(b.a) * sp * dt));
+    b.y = Math.max(10, Math.min(fieldBottom() - 10, b.y + Math.sin(b.a) * sp * dt));
   }
 
   const sorted = [...bugs.values()].sort((a, b) => a.size - b.size);
@@ -365,9 +365,79 @@ function tick() {
     ctx.fillStyle = f.color; ctx.fillText(f.text, x, y);
     ctx.globalAlpha = 1;
   }
+  drawPanel(t);
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
+
+
+// =================== ПАНЕЛЬ ЗНИЗУ (підказки + топ) ===================
+const _q = new URLSearchParams(location.search);
+const PANEL_ON = _q.get('panel') !== '0';
+const PANEL_TOP = Math.min(0.95, Math.max(0.5, parseFloat(_q.get('panelTop')) || 0.81)); // частка висоти, де починається панель
+function fieldBottom() { return PANEL_ON ? H * PANEL_TOP - 6 : H; }
+const TIPS = [
+  ['💬', 'Напиши будь-що в чат —', 'і ти з’явишся жуком!'],
+  ['🌹', 'Троянда — твій жук росте,', 'найбільші отримують 👑'],
+  ['😋', 'Напиши «з’їсти» —', 'твій жук полює на сусіда'],
+  ['🎯', '«з’їсти @нік» —', 'полюй на конкретного жука'],
+  ['🎁', 'Подарунок від 100 монет —', 'жук одразу йде на полювання'],
+  ['➕', 'Підпишись —', 'і твій жук засяє ✨']
+];
+function drawPanel(t) {
+  if (!PANEL_ON) return;
+  const top = H * PANEL_TOP, x = 10, w = W - 20, h = H - top - 10;
+  if (h < 60) return;
+  ctx.save();
+  // фон
+  const g = ctx.createLinearGradient(0, top, 0, top + h);
+  g.addColorStop(0, 'rgba(20,14,40,.82)'); g.addColorStop(1, 'rgba(45,18,60,.86)');
+  ctx.fillStyle = g; roundRect(x, top, w, h, 16); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,92,138,.75)'; roundRect(x, top, w, h, 16); ctx.stroke();
+  const pad = 14, leftW = w * 0.62;
+  // заголовок
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = '800 22px system-ui, sans-serif'; ctx.fillStyle = '#ffd166';
+  ctx.fillText('🪲 СТАНЬ ЖУКОМ!', x + pad, top + 14);
+  // підказка, що змінюється
+  const i = Math.floor(t / 6) % TIPS.length, ph = (t / 6) % 1;
+  const alpha = Math.min(1, ph * 6, (1 - ph) * 6);
+  const tip = TIPS[i];
+  ctx.globalAlpha = alpha;
+  ctx.font = '38px serif'; ctx.fillText(tip[0], x + pad, top + 56);
+  const maxTW = leftW - pad - 62;
+  const fit = (txt, wgt, px) => { let f = px; do { ctx.font = `${wgt} ${f}px system-ui, sans-serif`; f--; } while (ctx.measureText(txt).width > maxTW && f > 10); };
+  ctx.fillStyle = '#fff'; fit(tip[1], 800, 19);
+  ctx.fillText(tip[1], x + pad + 50, top + 54);
+  ctx.fillStyle = '#c9b8ff'; fit(tip[2], 700, 18);
+  ctx.fillText(tip[2], x + pad + 50, top + 80);
+  ctx.globalAlpha = 1;
+  // крапки-індикатор
+  for (let k = 0; k < TIPS.length; k++) {
+    ctx.fillStyle = k === i ? '#ff5c8a' : 'rgba(255,255,255,.25)';
+    ctx.beginPath(); ctx.arc(x + pad + 6 + k * 16, top + h - 16, 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+  // роздільник
+  const dx = x + leftW;
+  ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(dx, top + 12); ctx.lineTo(dx, top + h - 12); ctx.stroke();
+  // топ-3
+  ctx.font = '800 17px system-ui, sans-serif'; ctx.fillStyle = '#ffd166';
+  ctx.fillText('🏆 НАЙБІЛЬШІ', dx + 12, top + 16);
+  const top3 = [...bugs.values()].sort((a, b) => b.size - a.size).slice(0, 3);
+  ctx.font = '700 16px system-ui, sans-serif';
+  if (!top3.length) {
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fillText('Поки порожньо —', dx + 12, top + 48); ctx.fillText('будь першим!', dx + 12, top + 72);
+  }
+  const medals = ['🥇', '🥈', '🥉'];
+  top3.forEach((b, k) => {
+    const yy = top + 46 + k * 28;
+    let name = b.name; if (name.length > 11) name = name.slice(0, 10) + '…';
+    ctx.fillStyle = '#fff'; ctx.fillText(medals[k], dx + 10, yy);
+    ctx.fillStyle = `hsl(${b.hue},90%,78%)`; ctx.fillText(name, dx + 36, yy);
+  });
+  ctx.restore();
+}
 
 // =================== КЛАВІША ===================
 window.addEventListener('keydown', e => {
