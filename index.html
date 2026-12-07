@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Жуки — оверлей для TikTok LIVE</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
+  body.demo { background: #2a2233; }
+  canvas { display: block; }
+  #status {
+    position: fixed; left: 10px; bottom: 10px; font: 600 13px system-ui, sans-serif;
+    color: #fff; background: rgba(0,0,0,.55); padding: 6px 10px; border-radius: 8px;
+    transition: opacity .6s;
+  }
+  #help {
+    position: fixed; right: 10px; bottom: 10px; font: 13px/1.5 system-ui, sans-serif;
+    color: #fff; background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 8px; display: none;
+  }
+  body.demo #help { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status">Підключення до TikFinity…</div>
+<div id="help">
+  <b>Демо-режим</b><br>
+  C — повідомлення в чат<br>
+  E — хтось пише «з'їсти»<br>
+  G — троянда (маленький подарунок)<br>
+  B — великий подарунок<br>
+  F — підписка<br>
+  S — розбігтися
+</div>
+<script>
+// =================== НАЛАШТУВАННЯ ===================
+const CONFIG = {
+  wsUrl: 'ws://localhost:21213/',   // локальний WebSocket TikFinity
+  maxBugs: 60,                       // максимум жуків на екрані
+  idleMinutes: 10,                   // жук зникає, якщо людина мовчить стільки хвилин
+  baseSize: 18,                      // стартовий розмір жука
+  maxSize: 95,                       // максимальний розмір
+  bossSize: 50,                      // з якого розміру жук отримує корону
+  eatCooldownSec: 20,                // як часто одна людина може «їсти»
+  bigGiftCoins: 100,                 // подарунок від стількох монет = жук стає мисливцем
+  eatRegex: /(з['’ʼ`]?їст|зїст|з'ест|съест|сьест|!eat|!їж|!ешь)/i,
+
+  // --- «Розбіжись!» ---
+  scatterSeconds: 3,                 // скільки секунд жуки тікають до країв
+  scatterCooldownSec: 2,             // пауза між розбіганнями
+  scatterRegex: /^\s*(!геть|!розбіг|!брись|!scatter)/i,
+  hostIds: ['shapik_07'],            // хто може писати команду в чат (ваш нік). Модератори — теж можуть
+  scatterKey: 's',                   // клавіша (працює, коли вікно з оверлеєм активне)
+
+  // --- Помах рукою в камеру (вмикається, якщо в адресі є ?wave) ---
+  waveThreshold: 0.12,               // чутливість: менше число = легше спрацьовує
+  waveFrames: 4                      // скільки «рухливих» кадрів із 6 потрібно (≈0.6 с)
+};
+// ====================================================
+
+const demo = new URLSearchParams(location.search).has('demo');
+if (demo) document.body.classList.add('demo');
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize); resize();
+
+const bugs = new Map();      // uniqueId -> bug
+const particles = [];
+const floaters = [];         // спливаючі написи
+
+function hashHue(s) { let h = 0; for (const ch of s) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h % 360; }
+const rnd = (a, b) => a + Math.random() * (b - a);
+const now = () => performance.now() / 1000;
+
+function getBug(id, name) {
+  let b = bugs.get(id);
+  if (!b) {
+    if (bugs.size >= CONFIG.maxBugs) removeOldest();
+    b = {
+      id, name: name || id, hue: hashHue(id),
+      x: rnd(60, W - 60), y: rnd(60, H - 60), a: rnd(0, Math.PI * 2),
+      speed: rnd(40, 70), size: CONFIG.baseSize, targetSize: CONFIG.baseSize,
+      phase: rnd(0, 10), lastSeen: now(), bubble: null, bubbleUntil: 0,
+      hunting: null, huntUntil: 0, lastEat: -999, stunnedUntil: 0,
+      sparkleUntil: 0, born: now()
+    };
+    bugs.set(id, b);
+  }
+  if (name) b.name = name;
+  b.lastSeen = now();
+  return b;
+}
+function removeOldest() {
+  let old = null;
+  for (const b of bugs.values()) if (!old || b.lastSeen < old.lastSeen) old = b;
+  if (old) bugs.delete(old.id);
+}
+function grow(b, amount) { b.targetSize = Math.min(CONFIG.maxSize, b.targetSize + amount); }
+
+function say(b, text) {
+  b.bubble = text.length > 40 ? text.slice(0, 38) + '…' : text;
+  b.bubbleUntil = now() + 4;
+}
+function floatText(text, x, y, color = '#fff', big = false) {
+  floaters.push({ text, x, y, color, big, t0: now(), life: big ? 3.5 : 2.5 });
+}
+function burst(x, y, hue, n = 24) {
+  for (let i = 0; i < n; i++) {
+    const a = rnd(0, Math.PI * 2), s = rnd(60, 260);
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rnd(.5, 1.1), t0: now(), hue });
+  }
+}
+
+function findTarget(hunter, wantedName) {
+  if (wantedName) {
+    const w = wantedName.replace(/^@/, '').toLowerCase();
+    for (const b of bugs.values())
+      if (b !== hunter && (b.id.toLowerCase() === w || b.name.toLowerCase() === w)) return b;
+  }
+  let best = null, bd = Infinity;
+  for (const b of bugs.values()) {
+    if (b === hunter) continue;
+    const d = Math.hypot(b.x - hunter.x, b.y - hunter.y);
+    if (d < bd) { bd = d; best = b; }
+  }
+  return best;
+}
+function startHunt(b, wantedName) {
+  const t = now();
+  if (t - b.lastEat < CONFIG.eatCooldownSec) return;
+  const target = findTarget(b, wantedName);
+  if (!target) return;
+  b.hunting = target.id; b.huntUntil = t + 7; b.lastEat = t;
+  floatText(`${b.name} полює на ${target.name}!`, b.x, b.y - b.size - 30, '#ffd166');
+}
+
+// =================== ПОДІЇ ===================
+let lastScatter = -999;
+function scatter(reason) {
+  const t = now();
+  if (t - lastScatter < CONFIG.scatterCooldownSec) return;
+  lastScatter = t;
+  for (const b of bugs.values()) { b.fleeUntil = t + CONFIG.scatterSeconds; b.hunting = null; }
+  floatText(reason === 'wave' ? '👋 Брись!' : '💨 Розбіглись!', W / 2, H * 0.12, '#fff', true);
+}
+
+function onChat(d) {
+  const id = d.uniqueId || d.userId || d.nickname; if (!id) return;
+  const text = String(d.comment || '');
+  const isBoss = CONFIG.hostIds.map(s => s.toLowerCase()).includes(String(d.uniqueId || '').toLowerCase()) || d.isModerator;
+  if (isBoss && CONFIG.scatterRegex.test(text)) { scatter('chat'); return; }
+  const b = getBug(id, d.nickname || d.uniqueId);
+  if (text) say(b, text);
+  if (CONFIG.eatRegex.test(text)) {
+    const m = text.match(/@([\w.]+)/);
+    startHunt(b, m ? m[1] : null);
+  }
+}
+function onGift(d) {
+  // серійні подарунки (троянди тощо) рахуємо лише в кінці серії
+  if (d.giftType === 1 && d.repeatEnd === false) return;
+  const id = d.uniqueId || d.userId || d.nickname; if (!id) return;
+  const b = getBug(id, d.nickname || d.uniqueId);
+  const coins = (Number(d.diamondCount) || 1) * (Number(d.repeatCount) || 1);
+  grow(b, Math.min(40, 3 + Math.sqrt(coins) * 2.2));
+  b.sparkleUntil = now() + 3;
+  burst(b.x, b.y, b.hue, 18 + Math.min(60, coins));
+  const g = d.giftName ? `${d.giftName}${d.repeatCount > 1 ? ' ×' + d.repeatCount : ''}` : 'подарунок';
+  floatText(`🎁 ${b.name}: ${g}`, W / 2, H * 0.18, '#ff5c8a', coins >= CONFIG.bigGiftCoins);
+  if (coins >= CONFIG.bigGiftCoins) { b.lastEat = -999; startHunt(b, null); }
+}
+function onFollow(d) {
+  const id = d.uniqueId || d.userId || d.nickname; if (!id) return;
+  const b = getBug(id, d.nickname || d.uniqueId);
+  b.sparkleUntil = now() + 3;
+  floatText(`➕ ${b.name} підписався!`, b.x, b.y - b.size - 30, '#7cf3c4');
+}
+function onLike(d) {
+  const id = d.uniqueId || d.userId || d.nickname; if (!id) return;
+  const b = bugs.get(id); if (b) { b.lastSeen = now(); b.phase += 3; }
+}
+function handle(msg) {
+  const ev = msg.event || msg.type; let d = msg.data || msg;
+  // новий формат: дані користувача лежать у d.user
+  if (d && d.user && typeof d.user === 'object') d = { ...d.user, ...d, uniqueId: d.uniqueId || d.user.uniqueId, nickname: d.nickname || d.user.nickname };
+  if (ev === 'chat') onChat(d);
+  else if (ev === 'gift') onGift(d);
+  else if (ev === 'follow') onFollow(d);
+  else if (ev === 'like') onLike(d);
+  else if (ev === 'member') getBug(d.uniqueId || d.nickname, d.nickname);
+}
+
+// =================== ЗʼЄДНАННЯ ===================
+const statusEl = document.getElementById('status');
+function setStatus(t, hideLater) {
+  statusEl.textContent = t; statusEl.style.opacity = 1;
+  if (hideLater) setTimeout(() => statusEl.style.opacity = 0, 3000);
+}
+function connect() {
+  let ws;
+  try { ws = new WebSocket(CONFIG.wsUrl); } catch (e) { setTimeout(connect, 3000); return; }
+  ws.onopen = () => setStatus('✅ Підключено до TikFinity', !demo);
+  ws.onmessage = e => { try { handle(JSON.parse(e.data)); } catch (_) {} };
+  ws.onclose = () => { setStatus(demo ? 'Демо-режим (TikFinity не підключено)' : '⏳ Чекаю TikFinity…'); setTimeout(connect, 3000); };
+}
+connect();
+
+// =================== МАЛЮВАННЯ ===================
+function drawBug(b, t) {
+  const s = b.size;
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate(b.a);
+  const leg = Math.sin(b.phase * 14) * 0.45;
+  ctx.strokeStyle = `hsl(${b.hue},35%,18%)`; ctx.lineWidth = Math.max(1.5, s * 0.07); ctx.lineCap = 'round';
+  for (let i = -1; i <= 1; i++) for (const side of [-1, 1]) {
+    const sw = (i % 2 === 0 ? leg : -leg) * side;
+    ctx.beginPath();
+    ctx.moveTo(i * s * 0.28, side * s * 0.2);
+    ctx.lineTo(i * s * 0.28 + Math.cos(sw + side * 1.3) * s * 0.15, side * s * 0.45);
+    ctx.lineTo(i * s * 0.28 + s * 0.12 * (i + sw), side * s * 0.62);
+    ctx.stroke();
+  }
+  // вусики
+  ctx.lineWidth = Math.max(1, s * 0.04);
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(s * 0.55, side * s * 0.08);
+    ctx.quadraticCurveTo(s * 0.9, side * (s * 0.25 + Math.sin(b.phase * 5) * s * 0.05), s * 1.05, side * s * 0.4);
+    ctx.stroke();
+  }
+  // тіло
+  const g = ctx.createRadialGradient(-s * 0.1, -s * 0.12, s * 0.05, 0, 0, s * 0.6);
+  g.addColorStop(0, `hsl(${b.hue},70%,62%)`); g.addColorStop(1, `hsl(${b.hue},60%,30%)`);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(-s * 0.05, 0, s * 0.5, s * 0.32, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = `hsla(${b.hue},40%,15%,.6)`; ctx.lineWidth = Math.max(1, s * 0.03);
+  ctx.beginPath(); ctx.moveTo(-s * 0.5, 0); ctx.lineTo(s * 0.35, 0); ctx.stroke();
+  // голова
+  ctx.fillStyle = `hsl(${b.hue},45%,22%)`;
+  ctx.beginPath(); ctx.ellipse(s * 0.48, 0, s * 0.17, s * 0.2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  for (const side of [-1, 1]) { ctx.beginPath(); ctx.arc(s * 0.56, side * s * 0.09, Math.max(1.2, s * 0.045), 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+
+  // корона
+  if (b.size >= CONFIG.bossSize) {
+    ctx.save(); ctx.font = `${Math.round(s * 0.5)}px serif`; ctx.textAlign = 'center';
+    ctx.fillText('👑', b.x, b.y - s * 0.55); ctx.restore();
+  }
+  // іскри
+  if (t < b.sparkleUntil) {
+    for (let i = 0; i < 3; i++) {
+      const a = t * 4 + i * 2.1;
+      ctx.fillStyle = `hsla(${(b.hue + 120) % 360},100%,75%,.9)`;
+      ctx.beginPath(); ctx.arc(b.x + Math.cos(a) * s * 0.8, b.y + Math.sin(a) * s * 0.8, 3, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // нік
+  const fs = Math.max(12, Math.min(22, 10 + s * 0.15));
+  ctx.font = `700 ${fs}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.8)';
+  const ny = b.y + s * 0.6;
+  ctx.strokeText(b.name, b.x, ny);
+  ctx.fillStyle = `hsl(${b.hue},90%,78%)`; ctx.fillText(b.name, b.x, ny);
+  // бульбашка з повідомленням
+  if (b.bubble && t < b.bubbleUntil) {
+    ctx.font = '600 14px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(b.bubble).width + 16, bh = 24;
+    const bx = b.x - tw / 2, by = b.y - s * 0.7 - bh - (b.size >= CONFIG.bossSize ? s * 0.4 : 0);
+    ctx.globalAlpha = Math.min(1, (b.bubbleUntil - t) * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    roundRect(bx, by, tw, bh, 10); ctx.fill();
+    ctx.fillStyle = '#222'; ctx.fillText(b.bubble, b.x, by + bh / 2);
+    ctx.globalAlpha = 1;
+  }
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function angDiff(a, b) { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; }
+
+// =================== ЛОГІКА ===================
+let last = now();
+function tick() {
+  const t = now(); const dt = Math.min(0.05, t - last); last = t;
+  ctx.clearRect(0, 0, W, H);
+
+  for (const b of [...bugs.values()]) {
+    if (!bugs.has(b.id)) continue;
+    if (t - b.lastSeen > CONFIG.idleMinutes * 60) { bugs.delete(b.id); continue; }
+    b.size += (b.targetSize - b.size) * Math.min(1, dt * 3);
+    let sp = b.speed * (1 + b.size / 80);
+    if (b.fleeUntil && t < b.fleeUntil) {
+      // тікаємо до найближчого бокового краю — центр (обличчя) звільняється
+      const tx = b.x < W / 2 ? 0 : W;
+      const away = Math.atan2(0, tx - b.x);
+      b.a += angDiff(b.a, away) * Math.min(1, dt * 10);
+      const nearEdge = b.x < 40 || b.x > W - 40;
+      sp = nearEdge ? 0 : sp * 5;
+    }
+    else if (t < b.stunnedUntil) { sp = 0; b.a += dt * 8; }
+    else if (b.hunting) {
+      const target = bugs.get(b.hunting);
+      if (!target || t > b.huntUntil) { b.hunting = null; }
+      else {
+        const want = Math.atan2(target.y - b.y, target.x - b.x);
+        b.a += angDiff(b.a, want) * Math.min(1, dt * 6);
+        sp *= 2.6;
+        if (Math.hypot(target.x - b.x, target.y - b.y) < (b.size + target.size) * 0.45) {
+          b.hunting = null;
+          if (b.size >= target.size * 0.85) {
+            bugs.delete(target.id);
+            grow(b, target.size * 0.3);
+            burst(target.x, target.y, target.hue, 30);
+            floatText(`😋 ${b.name} з'їв ${target.name}!`, target.x, target.y - 20, '#ffd166', true);
+          } else {
+            b.stunnedUntil = t + 1.2;
+            floatText(`${target.name} завеликий! 💪`, target.x, target.y - 20, '#9ad1ff');
+          }
+        }
+      }
+    } else {
+      b.a += rnd(-1, 1) * dt * 2.5;
+      const m = 70;
+      if (b.x < m || b.x > W - m || b.y < m || b.y > H - m)
+        b.a += angDiff(b.a, Math.atan2(H / 2 - b.y, W / 2 - b.x)) * Math.min(1, dt * 3);
+    }
+    b.phase += dt * (sp / 60);
+    b.x = Math.max(10, Math.min(W - 10, b.x + Math.cos(b.a) * sp * dt));
+    b.y = Math.max(10, Math.min(H - 10, b.y + Math.sin(b.a) * sp * dt));
+  }
+
+  const sorted = [...bugs.values()].sort((a, b) => a.size - b.size);
+  for (const b of sorted) drawBug(b, t);
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i]; const age = t - p.t0;
+    if (age > p.life) { particles.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96;
+    ctx.fillStyle = `hsla(${p.hue},90%,65%,${1 - age / p.life})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i]; const age = t - f.t0;
+    if (age > f.life) { floaters.splice(i, 1); continue; }
+    const fs = f.big ? 34 : 20;
+    ctx.font = `800 ${fs}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.globalAlpha = Math.min(1, (f.life - age) * 1.5);
+    const y = Math.max(fs, f.y - age * 25);
+    const half = ctx.measureText(f.text).width / 2 + 8;
+    const x = Math.max(half, Math.min(W - half, f.x));
+    ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.strokeText(f.text, x, y);
+    ctx.fillStyle = f.color; ctx.fillText(f.text, x, y);
+    ctx.globalAlpha = 1;
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// =================== КЛАВІША ===================
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === CONFIG.scatterKey || k === 'ы' || k === 'і') scatter('key');
+});
+
+// =================== ПОМАХ РУКОЮ ===================
+const params = new URLSearchParams(location.search);
+if (params.has('wave')) startWave(params.has('debug'));
+async function startWave(debug) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } }); }
+  catch (e) { setStatus('📷 Камера недоступна для помаху (зайнята або немає дозволу)'); return; }
+  const video = document.createElement('video');
+  video.srcObject = stream; video.muted = true; video.playsInline = true; await video.play();
+  const sw = 64, sh = 48;
+  const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh;
+  const sctx = sc.getContext('2d', { willReadFrequently: true });
+  let prev = null; const hist = [];
+  let meter = null;
+  if (debug) {
+    meter = document.createElement('div');
+    meter.style.cssText = 'position:fixed;left:10px;top:10px;color:#fff;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:8px;font:600 13px system-ui';
+    document.body.appendChild(meter);
+  }
+  setStatus('👋 Помах рукою увімкнено', true);
+  setInterval(() => {
+    sctx.drawImage(video, 0, 0, sw, sh);
+    const px = sctx.getImageData(0, 0, sw, sh).data;
+    const gray = new Uint8Array(sw * sh);
+    for (let i = 0; i < gray.length; i++) gray[i] = (px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3;
+    if (prev) {
+      let moved = 0;
+      for (let i = 0; i < gray.length; i++) if (Math.abs(gray[i] - prev[i]) > 30) moved++;
+      const ratio = moved / gray.length;
+      hist.push(ratio); if (hist.length > 6) hist.shift();
+      const active = hist.filter(r => r > CONFIG.waveThreshold).length;
+      if (meter) meter.textContent = `рух: ${(ratio * 100).toFixed(0)}% (поріг ${(CONFIG.waveThreshold * 100).toFixed(0)}%), активних кадрів: ${active}/6`;
+      if (active >= CONFIG.waveFrames) { scatter('wave'); hist.length = 0; }
+    }
+    prev = gray;
+  }, 100);
+}
+
+// =================== ДЕМО ===================
+if (demo) {
+  const names = ['shapik_07', 'oksana.kyiv', 'maks_ua', 'dimon228', 'katya.lviv', 'vlad_pro', 'ira_x', 'taras.fn', 'sonya_play', 'bogdan777'];
+  const lines = ['привіт!', 'го катку', 'хаха', 'як день?', 'жесть', 'топ стрім', 'я тут 👋', 'а що за гра?'];
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const fake = n => ({ uniqueId: n, nickname: n });
+  names.slice(0, 6).forEach(n => onChat({ ...fake(n), comment: pick(lines) }));
+  setInterval(() => onChat({ ...fake(pick(names)), comment: pick(lines) }), 2500);
+  window.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase(), n = pick(names);
+    if (k === 'c' || k === 'с') onChat({ ...fake(n), comment: pick(lines) });
+    if (k === 'e' || k === 'е' || k === 'у') onChat({ ...fake(n), comment: "з'їсти" });
+    if (k === 'g' || k === 'п') onGift({ ...fake(n), giftName: 'Rose', diamondCount: 1, repeatCount: 5, repeatEnd: true, giftType: 1 });
+    if (k === 'b' || k === 'и') onGift({ ...fake(n), giftName: 'Galaxy', diamondCount: 1000, repeatCount: 1, repeatEnd: true, giftType: 2 });
+    if (k === 'f' || k === 'а') onFollow(fake(n));
+  });
+}
+</script>
+</body>
+</html>
