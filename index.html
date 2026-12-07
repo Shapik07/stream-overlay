@@ -38,7 +38,7 @@ const CONFIG = {
   maxBugs: 60,                       // максимум жуків на екрані
   idleMinutes: 10,                   // жук зникає, якщо людина мовчить стільки хвилин
   baseSize: 26,                      // стартовий розмір жука
-  maxSize: 120,                      // максимальний розмір
+  maxSize: 90,                       // максимальний розмір
   bossSize: 60,                      // з якого розміру жук отримує корону
   eatCooldownSec: 20,                // як часто одна людина може «їсти»
   bigGiftCoins: 100,                 // подарунок від стількох монет = жук стає мисливцем
@@ -66,7 +66,8 @@ let W = 0, H = 0, DPR = 1;
 function resize() {
   DPR = window.devicePixelRatio || 1;
   // масштаб: на полотні 1080px жуки й написи вдвічі більші, щоб їх було видно з телефона
-  const SCALE = Math.max(1, window.innerWidth / 540);
+  const _sz = parseFloat(new URLSearchParams(location.search).get('size')) || 1;
+  const SCALE = Math.max(1, window.innerWidth / 540) * Math.min(2, Math.max(0.4, _sz));
   const PW = window.innerWidth, PH = window.innerHeight;
   W = PW / SCALE; H = PH / SCALE;
   cv.width = PW * DPR; cv.height = PH * DPR;
@@ -343,7 +344,7 @@ function tick() {
   }
 
   const sorted = [...bugs.values()].sort((a, b) => a.size - b.size);
-  for (const b of sorted) drawBug(b, t);
+  if (!(typeof PANEL_ONLY !== 'undefined' && PANEL_ONLY)) for (const b of sorted) drawBug(b, t);
 
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i]; const age = t - p.t0;
@@ -374,7 +375,8 @@ requestAnimationFrame(tick);
 // =================== ПАНЕЛЬ ЗНИЗУ (підказки + топ) ===================
 const _q = new URLSearchParams(location.search);
 const PANEL_ON = _q.get('panel') !== '0';
-const PANEL_TOP = Math.min(0.95, Math.max(0.5, parseFloat(_q.get('panelTop')) || 0.81)); // частка висоти, де починається панель
+const PANEL_ONLY = _q.get('only') === 'panel';   // окреме джерело: тільки панель на весь розмір
+const PANEL_TOP = PANEL_ONLY ? 0 : Math.min(0.95, Math.max(0.5, parseFloat(_q.get('panelTop')) || 0.81)); // частка висоти, де починається панель
 function fieldBottom() { return PANEL_ON ? H * PANEL_TOP - 6 : H; }
 const TIPS = [
   ['💬', 'Напиши будь-що в чат —', 'і ти з’явишся жуком!'],
@@ -386,7 +388,7 @@ const TIPS = [
 ];
 function drawPanel(t) {
   if (!PANEL_ON) return;
-  const top = H * PANEL_TOP, x = 10, w = W - 20, h = H - top - 10;
+  const top = PANEL_ONLY ? 4 : H * PANEL_TOP, x = PANEL_ONLY ? 4 : 10, w = W - 2 * x, h = H - top - (PANEL_ONLY ? 4 : 10);
   if (h < 60) return;
   ctx.save();
   // фон
