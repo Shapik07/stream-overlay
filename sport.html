@@ -17,6 +17,8 @@ canvas{display:block}
 // Параметри: ?price=25 (монет за 1 вправу) &host=shapik_07 &demo
 const Q = new URLSearchParams(location.search);
 const PRICE = Math.max(1, parseInt(Q.get('price')) || 25);
+const LIKES = Math.max(10, parseInt(Q.get('likes')) || 500);   // лайків за 1 вправу
+const FOLLOW = 5;                                                 // підписка = 5 монет
 const HOSTS = (Q.get('host') || 'shapik_07').toLowerCase().split(',');
 const DEMO = Q.has('demo');
 if (DEMO) document.body.classList.add('demo');
@@ -36,11 +38,11 @@ addEventListener('resize', resize); resize();
 
 // ---------- стан за день ----------
 const KEY = 'sport_' + new Date().toISOString().slice(0, 10);
-let S = { coins: 0, earned: 0, done: 0, sponsors: {} };
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && typeof s.coins === 'number') S = s; } catch (_) {}
+let S = { coins: 0, earned: 0, done: 0, likes: 0, sponsors: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && typeof s.coins === 'number') { S = s; S.likes = S.likes || 0; } } catch (_) {}
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) {} }
 const now = () => performance.now() / 1000;
-let pop = null, bump = 0, shownBar = (S.coins % PRICE) / PRICE;
+let pop = null, bump = 0, shownBar = (S.coins % PRICE) / PRICE, shownLike = (S.likes % LIKES) / LIKES;
 
 function gift(name, coins, icon) {
   const before = Math.floor(S.coins / PRICE);
@@ -63,6 +65,16 @@ function handle(m) {
     if (d.giftType === 1 && d.repeatEnd === false) return;   // стрік рахуємо в кінці
     const coins = (Number(d.diamondCount) || 1) * (Number(d.repeatCount) || 1);
     gift(who(d), coins, coins >= PRICE ? '🔥' : '🌹');
+  } else if (ev === 'follow') {
+    const n = who(d), before = Math.floor(S.coins / PRICE);
+    gift(n, FOLLOW, '➕');
+    if (Math.floor(S.coins / PRICE) === before) pop = { t: now(), big: false, text: `➕ ${n}, дякую за підписку!` };
+  } else if (ev === 'like') {
+    const before = Math.floor(S.likes / LIKES);
+    S.likes += Number(d.likeCount) || 1;
+    const n = Math.floor(S.likes / LIKES) - before;
+    if (n > 0) { S.earned += n; pop = { t: now(), big: true, text: `❤️ ЧАТ ДОЛАЙКАВ: +${n} ВПРАВА!` }; bump = now(); }
+    save();
   } else if (ev === 'chat') {
     // Ведучий або модератор пише: !готово  (або !готово 5) — відмічає зроблені вправи
     const id = String(U(d).uniqueId || d.uniqueId || '').toLowerCase();
@@ -113,13 +125,16 @@ function frame() {
   txt(String(S.done), x + w * 0.73, cy - 2, '900 34px system-ui,sans-serif', '#7cf3c4', 'center');
   txt('зроблено сьогодні', x + w * 0.73, cy + 24, '700 12px system-ui,sans-serif', '#c9b8ff', 'center');
 
-  // Смужка до наступної вправи
-  const part = S.coins % PRICE;
+  // Дві смужки: подарунки та лайки
+  const part = S.coins % PRICE, lp = S.likes % LIKES;
   shownBar += (part / PRICE - shownBar) * Math.min(1, dt * 5);
-  const bx = x + 16, by = y + 126, bw = w - 32, bh = 14;
-  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(bx, by, bw, bh, 7); ctx.fill();
-  ctx.fillStyle = '#ffd166'; rr(bx, by, Math.max(bh, bw * shownBar), bh, 7); ctx.fill();
-  txt(`до наступної: ${part} / ${PRICE} 🪙`, W / 2, by + bh / 2, '800 11px system-ui,sans-serif', '#fff', 'center');
+  shownLike += (lp / LIKES - shownLike) * Math.min(1, dt * 5);
+  const by = y + 128, bh = 16, gap = 10, bw = (w - 32 - gap) / 2, b1 = x + 16, b2 = b1 + bw + gap;
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(b1, by, bw, bh, 8); ctx.fill(); rr(b2, by, bw, bh, 8); ctx.fill();
+  ctx.fillStyle = '#ffd166'; rr(b1, by, Math.max(bh, bw * shownBar), bh, 8); ctx.fill();
+  ctx.fillStyle = '#ff5c8a'; rr(b2, by, Math.max(bh, bw * shownLike), bh, 8); ctx.fill();
+  txt(`🪙 ${part} / ${PRICE}`, b1 + bw / 2, by + bh / 2, '800 12px system-ui,sans-serif', '#fff', 'center');
+  txt(`❤️ ${lp} / ${LIKES} лайків`, b2 + bw / 2, by + bh / 2, '800 12px system-ui,sans-serif', '#fff', 'center');
 
   // Спливаючий напис або топ спонсорів
   if (pop && t - pop.t < (pop.big ? 4 : 2.5)) {
@@ -130,7 +145,7 @@ function frame() {
     ctx.globalAlpha = 1;
   } else {
     const top = Object.entries(S.sponsors).sort((a, b) => b[1] - a[1]).slice(0, 3), md = ['🥇', '🥈', '🥉'];
-    let line = top.length ? top.map(([n, v], i) => `${md[i]} ${n.length > 10 ? n.slice(0, 9) + '…' : n} ${v}`).join('   ') : 'Подаруй — і я зроблю вправу на камеру! 😅';
+    let line = top.length ? top.map(([n, v], i) => `${md[i]} ${n.length > 10 ? n.slice(0, 9) + '…' : n} ${v}`).join('   ') : (Math.floor(t / 4) % 2 ? `➕ Підписка = ${FOLLOW} монет   ❤️ ${LIKES} лайків = вправа` : 'Подаруй — і я зроблю вправу на камеру! 😅');
     ctx.font = '700 13px system-ui,sans-serif'; while (ctx.measureText(line).width > w - 24 && line.length > 12) line = line.slice(0, -2);
     txt(line, W / 2, y + h - 22, '700 13px system-ui,sans-serif', '#fff', 'center');
   }
@@ -143,6 +158,8 @@ if (DEMO) {
   const pick = () => ns[Math.floor(Math.random() * ns.length)];
   setInterval(() => handle({ event: 'gift', data: { nickname: pick(), diamondCount: [1, 1, 5, 30, 100][Math.floor(Math.random() * 5)], repeatCount: 1, giftType: 2 } }), 2200);
   setInterval(() => handle({ event: 'chat', data: { uniqueId: 'shapik_07', comment: '!готово' } }), 15000);
+  setInterval(() => handle({ event: 'like', data: { likeCount: 25 } }), 400);
+  setInterval(() => handle({ event: 'follow', data: { nickname: pick() } }), 7000);
 }
 </script>
 </body>
