@@ -14,11 +14,14 @@ canvas{display:block}
 <canvas id="c"></canvas>
 <div id="st">Підключення до TikFinity…</div>
 <script>
-// Параметри: ?price=25 (монет за 1 вправу) &host=shapik_07 &demo
+// Параметри: ?price=30 &likes=500 &follows=6 &x2=10 &x2first=5 &host=shapik_07 &demo
 const Q = new URLSearchParams(location.search);
-const PRICE = Math.max(1, parseInt(Q.get('price')) || 25);
-const LIKES = Math.max(10, parseInt(Q.get('likes')) || 500);   // лайків за 1 вправу
-const FOLLOW = 5;                                                 // підписка = 5 монет
+const PRICE = Math.max(1, parseInt(Q.get('price')) || 30);          // монет за 1 вправу (пончик = 30)
+const LIKES = Math.max(10, parseInt(Q.get('likes')) || 500);        // лайків за 1 вправу
+const FOLLOWS = Math.max(1, parseInt(Q.get('follows')) || 6);       // підписок за 1 вправу
+const X2_EVERY = Q.has('x2') ? parseFloat(Q.get('x2')) : 10;        // кожні N хв «подвійна хвилина» (0 = вимк.)
+const X2_FIRST = (Q.has('x2first') ? parseFloat(Q.get('x2first')) : 5) * 60;
+const X2_LEN = 60;
 const HOSTS = (Q.get('host') || 'shapik_07').toLowerCase().split(',');
 const DEMO = Q.has('demo');
 if (DEMO) document.body.classList.add('demo');
@@ -37,22 +40,48 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---------- стан за день ----------
-const KEY = 'sport_' + new Date().toISOString().slice(0, 10);
-let S = { coins: 0, earned: 0, done: 0, likes: 0, sponsors: {} };
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && typeof s.coins === 'number') { S = s; S.likes = S.likes || 0; } } catch (_) {}
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) {} }
-const now = () => performance.now() / 1000;
-let pop = null, bump = 0, shownBar = (S.coins % PRICE) / PRICE, shownLike = (S.likes % LIKES) / LIKES;
+const KEY = 'sport2_' + new Date().toISOString().slice(0, 10);
+let S = { coins: 0, likes: 0, follows: 0, done: 0, queue: [], sponsors: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.queue)) S = Object.assign(S, s); } catch (_) {}
+function save() { if (DEMO) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) {} }
+const now = () => performance.now() / 1000, T0 = now();
+let pop = null, bump = 0, crownFlash = 0, doneFlash = 0;
+const bars = { c: 0, l: 0, f: 0 };
+
+function x2Left(t) { if (!X2_EVERY) return 0; const per = X2_EVERY * 60, a = t - T0 - X2_FIRST; if (a < 0) return 0; const ph = a % per; return ph < X2_LEN ? X2_LEN - ph : 0; }
+function x2Next(t) { if (!X2_EVERY) return 0; const per = X2_EVERY * 60, a = t - T0 - X2_FIRST; return a < 0 ? -a : per - (a % per); }
+function topName() { const e = Object.entries(S.sponsors).sort((a, b) => b[1] - a[1])[0]; return e && e[1] >= PRICE ? e[0] : null; }
+const owe = () => S.queue.reduce((a, q) => a + q.n, 0);
+const VW = n => n % 10 === 1 && n % 100 !== 11 ? 'віджимання' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'віджимання' : 'віджимань';
+const PW = n => n % 10 === 1 && n % 100 !== 11 ? 'присідання' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'присідання' : 'присідань';
+const W2 = (k, n) => (k === 'p' ? PW : VW)(n);
+const oweK = k => S.queue.reduce((a, q) => a + ((q.k || 'v') === k ? q.n : 0), 0);
+const word = n => n % 10 === 1 && n % 100 !== 11 ? 'вправа' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'вправи' : 'вправ';
+
+function enqueue(name, n, icon, k) {
+  if (n <= 0) return;
+  k = k || 'v';
+  const same = S.queue.find(q => q.name === name && (q.k || 'v') === k);
+  if (same) same.n += n; else S.queue.push({ name, n, icon, k });
+  bump = now();
+}
 
 function gift(name, coins, icon) {
-  const before = Math.floor(S.coins / PRICE);
-  S.coins += coins;
-  const after = Math.floor(S.coins / PRICE);
-  const n = after - before;
-  S.earned += n;
+  const mult = x2Left(now()) > 0 ? 2 : 1;
+  coins *= mult;
+  const king = topName();
   S.sponsors[name] = (S.sponsors[name] || 0) + coins;
-  if (n > 0) { pop = { t: now(), big: true, text: `${icon} ${name}: +${n} ${n === 1 ? 'ВПРАВА' : n < 5 ? 'ВПРАВИ' : 'ВПРАВ'}!` }; bump = now(); }
-  else pop = { t: now(), big: false, text: `${icon} ${name} +${coins} 🪙` };
+  // великі подарунки — одразу вправи на ім'я дарувальника; залишок — у «дрібні»
+  const direct = Math.floor(coins / PRICE);
+  const before = Math.floor(S.coins / PRICE);
+  S.coins += coins % PRICE;
+  const fromSmall = Math.floor(S.coins / PRICE) - before;
+  const n = direct + fromSmall;
+  enqueue(name, n, icon);
+  if (n > 0) pop = { t: now(), big: true, text: `${icon} ${name} → ${n} ${VW(n)}!${mult > 1 ? ' ⚡×2' : ''}` };
+  else pop = { t: now(), big: false, text: `${icon} ${name}: ще ${PRICE - (S.coins % PRICE)} монет до віджимання` };
+  const nk = topName();
+  if (nk && nk !== king) { crownFlash = now(); pop = { t: now(), big: true, text: `👑 ${nk} — НОВИЙ ТРЕНЕР!` }; }
   save();
 }
 
@@ -64,27 +93,32 @@ function handle(m) {
   if (ev === 'gift') {
     if (d.giftType === 1 && d.repeatEnd === false) return;   // стрік рахуємо в кінці
     const coins = (Number(d.diamondCount) || 1) * (Number(d.repeatCount) || 1);
-    gift(who(d), coins, coins >= PRICE ? '🔥' : '🌹');
+    gift(who(d), coins, coins >= PRICE ? '🍩' : '🌹');
   } else if (ev === 'follow') {
-    const n = who(d), before = Math.floor(S.coins / PRICE);
-    gift(n, FOLLOW, '➕');
-    if (Math.floor(S.coins / PRICE) === before) pop = { t: now(), big: false, text: `➕ ${n}, дякую за підписку!` };
+    const n = who(d);
+    S.follows++;
+    if (S.follows % FOLLOWS === 0) { enqueue('нові підписники', 1, '➕', 'p'); pop = { t: now(), big: true, text: `➕ ${FOLLOWS} підписок → 1 присідання!` }; }
+    else pop = { t: now(), big: false, text: `➕ ${n}, дякую! Ще ${FOLLOWS - S.follows % FOLLOWS} підписок до присідання` };
+    save();
   } else if (ev === 'like') {
     const before = Math.floor(S.likes / LIKES);
     S.likes += Number(d.likeCount) || 1;
     const n = Math.floor(S.likes / LIKES) - before;
-    if (n > 0) { S.earned += n; pop = { t: now(), big: true, text: `❤️ ЧАТ ДОЛАЙКАВ: +${n} ВПРАВА!` }; bump = now(); }
+    if (n > 0) { enqueue('чат лайками', n, '❤️', 'p'); pop = { t: now(), big: true, text: `❤️ ЧАТ ДОЛАЙКАВ → ${n} ${PW(n)}!` }; }
     save();
   } else if (ev === 'chat') {
-    // Ведучий або модератор пише: !готово  (або !готово 5) — відмічає зроблені вправи
+    // ведучий або модератор: !готово (уся черга) або !готово 5
     const id = String(U(d).uniqueId || d.uniqueId || '').toLowerCase();
     if (!(HOSTS.includes(id) || d.isModerator || U(d).isModerator)) return;
-    const mm = String(d.comment || '').match(/^\s*!(готово|done|зроблено)\s*(\d+)?/i);
-    if (mm) {
-      const k = mm[2] ? parseInt(mm[2]) : (S.earned - S.done);
-      S.done = Math.min(S.earned, S.done + Math.max(0, k));
-      pop = { t: now(), big: true, text: '✅ ЗРОБЛЕНО! 💪' }; save();
+    if (/^\s*!(скинути|скинуть|reset|обнулити)/i.test(String(d.comment || ''))) {
+      S = { coins: 0, likes: 0, follows: 0, done: 0, queue: [], sponsors: {} };
+      pop = { t: now(), big: true, text: '🔄 Усе обнулено' }; save(); return;
     }
+    const mm = String(d.comment || '').match(/^\s*!(готово|done|зроблено)\s*(\d+)?/i);
+    if (!mm) return;
+    let k = mm[2] ? parseInt(mm[2]) : owe();
+    while (k > 0 && S.queue.length) { const q = S.queue[0], take = Math.min(k, q.n); q.n -= take; k -= take; S.done += take; if (!q.n) S.queue.shift(); }
+    doneFlash = now(); pop = { t: now(), big: true, text: '✅ ЗРОБЛЕНО! Дякую, тренери! 💪' }; save();
   }
 }
 const st = document.getElementById('st');
@@ -99,55 +133,84 @@ connect();
 // ---------- малювання ----------
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 function txt(s, x, y, font, color, align) { ctx.font = font; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.strokeText(s, x, y); ctx.fillStyle = color; ctx.fillText(s, x, y); }
+function fit(s, max, font) { ctx.font = font; while (ctx.measureText(s).width > max && s.length > 4) s = s.slice(0, -2) + '…'; return s; }
+
+// «ціна» — фішка з прогресом усередині
+function chip(x, y, w, h, label, prog, color, hot) {
+  ctx.fillStyle = 'rgba(255,255,255,.10)'; rr(x, y, w, h, 9); ctx.fill();
+  if (prog > 0) { ctx.save(); rr(x, y, w, h, 9); ctx.clip(); ctx.fillStyle = color; ctx.globalAlpha = .45; ctx.fillRect(x, y, w * prog, h); ctx.restore(); }
+  ctx.lineWidth = hot ? 2.5 : 1.5; ctx.strokeStyle = hot ? '#fff275' : color; rr(x, y, w, h, 9); ctx.stroke();
+  txt(label, x + w / 2, y + h / 2 + 1, '800 11.5px system-ui,sans-serif', '#fff', 'center');
+}
 
 let last = now();
 function frame() {
   const t = now(), dt = Math.min(.05, t - last); last = t;
   ctx.clearRect(0, 0, W, H);
-  const x = 4, y = 4, w = W - 8, h = H - 8;
+  const x = 4, y = 4, w = W - 8, h = H - 8, xl = x2Left(t);
   const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, 'rgba(20,14,40,.88)'); g.addColorStop(1, 'rgba(44,16,60,.92)');
+  g.addColorStop(0, 'rgba(20,14,40,.9)'); g.addColorStop(1, 'rgba(44,16,60,.93)');
   ctx.fillStyle = g; rr(x, y, w, h, 14); ctx.fill();
-  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,92,138,.85)'; rr(x, y, w, h, 14); ctx.stroke();
+  ctx.lineWidth = xl ? 4 : 2; ctx.strokeStyle = xl ? `hsla(${(t * 200) % 360},95%,60%,.95)` : 'rgba(255,92,138,.85)'; rr(x, y, w, h, 14); ctx.stroke();
 
-  // Правило — великим, щоб усім було зрозуміло
-  txt('💪 ПОДАРУНОК = ВПРАВА', W / 2, y + 20, '900 20px system-ui,sans-serif', '#ffd166', 'center');
-  txt(`${PRICE} монет = 1 віджимання або присідання`, W / 2, y + 44, '800 15px system-ui,sans-serif', '#fff', 'center');
+  // 1) Заголовок — що відбувається
+  if (xl) {
+    const s2 = 1 + Math.sin(t * 8) * .05;
+    ctx.save(); ctx.translate(W / 2, y + 18); ctx.scale(s2, s2);
+    txt(`⚡ ПОДВІЙНА ХВИЛИНА: усе ×2!  0:${String(Math.ceil(xl)).padStart(2, '0')}`, 0, 0, '900 18px system-ui,sans-serif', '#fff275', 'center'); ctx.restore();
+  } else txt('ТИ ДАРУЄШ — Я ВІДЖИМАЮСЬ 😅', W / 2, y + 18, '900 19px system-ui,sans-serif', '#ffd166', 'center');
 
-  // Лічильники
-  const owe = S.earned - S.done;
-  const cy = y + 86;
-  const pulse = owe > 0 ? 1 + Math.sin(t * 6) * .05 + Math.max(0, 1 - (t - bump) * 2) * .25 : 1;
-  ctx.save(); ctx.translate(x + w * 0.27, cy); ctx.scale(pulse, pulse);
-  txt(String(owe), 0, -2, '900 34px system-ui,sans-serif', owe > 0 ? '#ff5c8a' : '#7cf3c4', 'center');
-  ctx.restore();
-  txt('треба зробити', x + w * 0.27, cy + 24, '700 12px system-ui,sans-serif', '#c9b8ff', 'center');
-  txt(String(S.done), x + w * 0.73, cy - 2, '900 34px system-ui,sans-serif', '#7cf3c4', 'center');
-  txt('зроблено сьогодні', x + w * 0.73, cy + 24, '700 12px system-ui,sans-serif', '#c9b8ff', 'center');
+  // 2) Прайс: що за що (заповнення = скільки вже накопичено)
+  bars.c += ((S.coins % PRICE) / PRICE - bars.c) * Math.min(1, dt * 5);
+  bars.l += ((S.likes % LIKES) / LIKES - bars.l) * Math.min(1, dt * 5);
+  bars.f += ((S.follows % FOLLOWS) / FOLLOWS - bars.f) * Math.min(1, dt * 5);
+  const cw = (w - 24 - 12) / 3, cy = y + 36, chh = 26;
+  const m = xl ? 2 : 1;
+  const lp = S.likes % LIKES;
+  chip(x + 12, cy, cw, chh, PRICE === 30 ? (m > 1 ? `🍩 Пончик = ${m} віджимання` : '🍩 Пончик = віджимання') : `${PRICE} монет = ${m} ${VW(m)}`, bars.c, '#ffd166', xl);
+  chip(x + 18 + cw, cy, cw, chh, lp >= LIKES * .8 ? `❤️ ще ${LIKES - lp} лайків!` : `❤️ ${LIKES} лайків = присідання`, bars.l, '#ff5c8a', lp >= LIKES * .8 && Math.sin(t * 8) > 0);
+  chip(x + 24 + cw * 2, cy, cw, chh, `➕ ${FOLLOWS} підписок = присідання`, bars.f, '#7cf3c4', false);
+  txt('подарунки — віджимання · лайки й підписки — присідання', W / 2, cy + chh + 11, '700 11px system-ui,sans-serif', '#c9b8ff', 'center');
 
-  // Дві смужки: подарунки та лайки
-  const part = S.coins % PRICE, lp = S.likes % LIKES;
-  shownBar += (part / PRICE - shownBar) * Math.min(1, dt * 5);
-  shownLike += (lp / LIKES - shownLike) * Math.min(1, dt * 5);
-  const by = y + 128, bh = 16, gap = 10, bw = (w - 32 - gap) / 2, b1 = x + 16, b2 = b1 + bw + gap;
-  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(b1, by, bw, bh, 8); ctx.fill(); rr(b2, by, bw, bh, 8); ctx.fill();
-  ctx.fillStyle = '#ffd166'; rr(b1, by, Math.max(bh, bw * shownBar), bh, 8); ctx.fill();
-  ctx.fillStyle = '#ff5c8a'; rr(b2, by, Math.max(bh, bw * shownLike), bh, 8); ctx.fill();
-  txt(`🪙 ${part} / ${PRICE}`, b1 + bw / 2, by + bh / 2, '800 12px system-ui,sans-serif', '#fff', 'center');
-  txt(`❤️ ${lp} / ${LIKES} лайків`, b2 + bw / 2, by + bh / 2, '800 12px system-ui,sans-serif', '#fff', 'center');
+  // 3) Черга — ХТО і СКІЛЬКИ
+  const qx = x + 14, qy = y + 92, qw = w * 0.62;
+  txt('ЧЕРГА ВПРАВ:', qx, qy, '900 13px system-ui,sans-serif', '#ffd166');
+  if (!S.queue.length) {
+    txt(t - doneFlash < 4 ? '✅ Усе відпрацював!' : 'порожньо — подаруй 🍩 і я віджимаюсь!', qx, qy + 22, '700 13px system-ui,sans-serif', '#fff');
+  } else {
+    S.queue.slice(0, 3).forEach((q, i) => {
+      const yy = qy + 20 + i * 18, isNew = i === S.queue.length - 1 && t - bump < 1.5;
+      const nm = fit(q.name, qw - 150, '800 14px system-ui,sans-serif');
+      txt(`${i === 0 ? '▶' : '  '} ${q.icon} ${nm}`, qx, yy, `800 ${isNew ? 15 : 14}px system-ui,sans-serif`, i === 0 ? '#fff' : '#ddd');
+      txt(`${q.n} ${W2(q.k || 'v', q.n)}`, qx + qw + 8, yy, '900 14px system-ui,sans-serif', (q.k || 'v') === 'p' ? '#7cf3c4' : '#ff8fb1', 'right');
+    });
+    if (S.queue.length > 3) txt(`+ ще ${S.queue.length - 3}…`, qx + 14, qy + 20 + 3 * 18 - 4, '700 10px system-ui,sans-serif', '#c9b8ff');
+  }
+  // праворуч — два лічильники
+  const ov = oweK('v'), op = oweK('p'), rx = x + w * 0.85;
+  const pulse = (ov + op) > 0 ? 1 + Math.sin(t * 6) * .04 + Math.max(0, 1 - (t - bump) * 2) * .25 : 1;
+  ctx.save(); ctx.translate(rx, qy + 10); ctx.scale(pulse, pulse);
+  txt(String(ov), 0, 0, '900 26px system-ui,sans-serif', ov ? '#ff5c8a' : '#888', 'center'); ctx.restore();
+  txt(VW(ov), rx, qy + 28, '800 11px system-ui,sans-serif', '#ff8fb1', 'center');
+  txt(String(op), rx, qy + 48, '900 22px system-ui,sans-serif', op ? '#7cf3c4' : '#888', 'center');
+  txt(PW(op), rx, qy + 64, '800 11px system-ui,sans-serif', '#7cf3c4', 'center');
 
-  // Спливаючий напис або топ спонсорів
+  // 4) Низ — спливашка або тренер / таймер
+  const by = y + h - 16;
   if (pop && t - pop.t < (pop.big ? 4 : 2.5)) {
     const a = t - pop.t, life = pop.big ? 4 : 2.5;
     ctx.globalAlpha = Math.min(1, (life - a) * 2);
-    const sz = (pop.big ? 18 : 14) + Math.max(0, 1 - a * 4) * 6;
-    txt(pop.text, W / 2, y + h - 22, `900 ${sz}px system-ui,sans-serif`, pop.big ? '#ff8fb1' : '#ffd166', 'center');
+    const sz = (pop.big ? 16 : 13) + Math.max(0, 1 - a * 4) * 5;
+    txt(fit(pop.text, w - 20, `900 ${sz}px system-ui,sans-serif`), W / 2, by, `900 ${sz}px system-ui,sans-serif`, pop.big ? '#ff8fb1' : '#ffd166', 'center');
     ctx.globalAlpha = 1;
   } else {
-    const top = Object.entries(S.sponsors).sort((a, b) => b[1] - a[1]).slice(0, 3), md = ['🥇', '🥈', '🥉'];
-    let line = top.length ? top.map(([n, v], i) => `${md[i]} ${n.length > 10 ? n.slice(0, 9) + '…' : n} ${v}`).join('   ') : (Math.floor(t / 4) % 2 ? `➕ Підписка = ${FOLLOW} монет   ❤️ ${LIKES} лайків = вправа` : 'Подаруй — і я зроблю вправу на камеру! 😅');
-    ctx.font = '700 13px system-ui,sans-serif'; while (ctx.measureText(line).width > w - 24 && line.length > 12) line = line.slice(0, -2);
-    txt(line, W / 2, y + h - 22, '700 13px system-ui,sans-serif', '#fff', 'center');
+    const k = topName(), nx = x2Next(t);
+    const tips = [
+      k ? `👑 Тренер ефіру: ${k} (${S.sponsors[k]}) — переб'єш?` : '👑 Подаруй 🍩 — і станеш Тренером ефіру!',
+      X2_EVERY && !xl ? `⚡ Подвійна хвилина через ${Math.floor(nx / 60)}:${String(Math.floor(nx % 60)).padStart(2, '0')} — усе ×2!` : `✅ Уже зроблено сьогодні: ${S.done}`,
+    ];
+    const ti = Math.floor(t / 5) % tips.length;
+    txt(fit(tips[ti], w - 20, '800 14px system-ui,sans-serif'), W / 2, by, '800 14px system-ui,sans-serif', ti === 0 || t - crownFlash < 3 ? '#ffd166' : '#fff', 'center');
   }
   requestAnimationFrame(frame);
 }
@@ -156,10 +219,10 @@ requestAnimationFrame(frame);
 if (DEMO) {
   const ns = ['Леся', 'Анна', 'Natali', 'BOIN', 'Микола', 'Даринка'];
   const pick = () => ns[Math.floor(Math.random() * ns.length)];
-  setInterval(() => handle({ event: 'gift', data: { nickname: pick(), diamondCount: [1, 1, 5, 30, 100][Math.floor(Math.random() * 5)], repeatCount: 1, giftType: 2 } }), 2200);
-  setInterval(() => handle({ event: 'chat', data: { uniqueId: 'shapik_07', comment: '!готово' } }), 15000);
+  setInterval(() => handle({ event: 'gift', data: { nickname: pick(), diamondCount: [1, 1, 5, 30, 99][Math.floor(Math.random() * 5)], repeatCount: 1, giftType: 2 } }), 2600);
+  setInterval(() => handle({ event: 'chat', data: { uniqueId: 'shapik_07', comment: '!готово 2' } }), 9000);
   setInterval(() => handle({ event: 'like', data: { likeCount: 25 } }), 400);
-  setInterval(() => handle({ event: 'follow', data: { nickname: pick() } }), 7000);
+  setInterval(() => handle({ event: 'follow', data: { nickname: pick() } }), 5000);
 }
 </script>
 </body>
