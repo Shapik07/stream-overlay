@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Подарунок = вправа — оверлей</title>
+<style>
+html,body{margin:0;padding:0;overflow:hidden;background:transparent}
+body.demo{background:#2a2233}
+canvas{display:block}
+#st{position:fixed;left:6px;bottom:4px;font:600 11px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.5);padding:2px 6px;border-radius:6px;transition:opacity .6s}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="st">Підключення до TikFinity…</div>
+<script>
+// Параметри: ?price=25 (монет за 1 вправу) &host=shapik_07 &demo
+const Q = new URLSearchParams(location.search);
+const PRICE = Math.max(1, parseInt(Q.get('price')) || 25);
+const HOSTS = (Q.get('host') || 'shapik_07').toLowerCase().split(',');
+const DEMO = Q.has('demo');
+if (DEMO) document.body.classList.add('demo');
+const WS = 'ws://localhost:21213/';
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W = 540, H = 200, SC = 1;
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  SC = Math.max(0.5, innerWidth / 540);
+  W = innerWidth / SC; H = innerHeight / SC;
+  cv.width = innerWidth * d; cv.height = innerHeight * d;
+  cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
+  ctx.setTransform(d * SC, 0, 0, d * SC, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+// ---------- стан за день ----------
+const KEY = 'sport_' + new Date().toISOString().slice(0, 10);
+let S = { coins: 0, earned: 0, done: 0, sponsors: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && typeof s.coins === 'number') S = s; } catch (_) {}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) {} }
+const now = () => performance.now() / 1000;
+let pop = null, bump = 0, shownBar = (S.coins % PRICE) / PRICE;
+
+function gift(name, coins, icon) {
+  const before = Math.floor(S.coins / PRICE);
+  S.coins += coins;
+  const after = Math.floor(S.coins / PRICE);
+  const n = after - before;
+  S.earned += n;
+  S.sponsors[name] = (S.sponsors[name] || 0) + coins;
+  if (n > 0) { pop = { t: now(), big: true, text: `${icon} ${name}: +${n} ${n === 1 ? 'ВПРАВА' : n < 5 ? 'ВПРАВИ' : 'ВПРАВ'}!` }; bump = now(); }
+  else pop = { t: now(), big: false, text: `${icon} ${name} +${coins} 🪙` };
+  save();
+}
+
+// ---------- події TikFinity ----------
+function U(d) { return d.user && typeof d.user === 'object' ? d.user : d; }
+function who(d) { const u = U(d); return u.nickname || u.uniqueId || d.nickname || d.uniqueId || 'гість'; }
+function handle(m) {
+  const ev = m.event || m.type, d = m.data || m;
+  if (ev === 'gift') {
+    if (d.giftType === 1 && d.repeatEnd === false) return;   // стрік рахуємо в кінці
+    const coins = (Number(d.diamondCount) || 1) * (Number(d.repeatCount) || 1);
+    gift(who(d), coins, coins >= PRICE ? '🔥' : '🌹');
+  } else if (ev === 'chat') {
+    // Ведучий або модератор пише: !готово  (або !готово 5) — відмічає зроблені вправи
+    const id = String(U(d).uniqueId || d.uniqueId || '').toLowerCase();
+    if (!(HOSTS.includes(id) || d.isModerator || U(d).isModerator)) return;
+    const mm = String(d.comment || '').match(/^\s*!(готово|done|зроблено)\s*(\d+)?/i);
+    if (mm) {
+      const k = mm[2] ? parseInt(mm[2]) : (S.earned - S.done);
+      S.done = Math.min(S.earned, S.done + Math.max(0, k));
+      pop = { t: now(), big: true, text: '✅ ЗРОБЛЕНО! 💪' }; save();
+    }
+  }
+}
+const st = document.getElementById('st');
+function connect() {
+  let ws; try { ws = new WebSocket(WS); } catch (e) { return setTimeout(connect, 3000); }
+  ws.onopen = () => { st.textContent = '✅ TikFinity'; setTimeout(() => st.style.opacity = 0, 3000); };
+  ws.onmessage = e => { try { handle(JSON.parse(e.data)); } catch (_) {} };
+  ws.onclose = () => { st.style.opacity = 1; st.textContent = DEMO ? 'Демо' : 'Чекаю TikFinity…'; setTimeout(connect, 3000); };
+}
+connect();
+
+// ---------- малювання ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function txt(s, x, y, font, color, align) { ctx.font = font; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.strokeText(s, x, y); ctx.fillStyle = color; ctx.fillText(s, x, y); }
+
+let last = now();
+function frame() {
+  const t = now(), dt = Math.min(.05, t - last); last = t;
+  ctx.clearRect(0, 0, W, H);
+  const x = 4, y = 4, w = W - 8, h = H - 8;
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, 'rgba(20,14,40,.88)'); g.addColorStop(1, 'rgba(44,16,60,.92)');
+  ctx.fillStyle = g; rr(x, y, w, h, 14); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,92,138,.85)'; rr(x, y, w, h, 14); ctx.stroke();
+
+  // Правило — великим, щоб усім було зрозуміло
+  txt('💪 ПОДАРУНОК = ВПРАВА', W / 2, y + 20, '900 20px system-ui,sans-serif', '#ffd166', 'center');
+  txt(`${PRICE} монет = 1 віджимання або присідання`, W / 2, y + 44, '800 15px system-ui,sans-serif', '#fff', 'center');
+
+  // Лічильники
+  const owe = S.earned - S.done;
+  const cy = y + 86;
+  const pulse = owe > 0 ? 1 + Math.sin(t * 6) * .05 + Math.max(0, 1 - (t - bump) * 2) * .25 : 1;
+  ctx.save(); ctx.translate(x + w * 0.27, cy); ctx.scale(pulse, pulse);
+  txt(String(owe), 0, -2, '900 34px system-ui,sans-serif', owe > 0 ? '#ff5c8a' : '#7cf3c4', 'center');
+  ctx.restore();
+  txt('треба зробити', x + w * 0.27, cy + 24, '700 12px system-ui,sans-serif', '#c9b8ff', 'center');
+  txt(String(S.done), x + w * 0.73, cy - 2, '900 34px system-ui,sans-serif', '#7cf3c4', 'center');
+  txt('зроблено сьогодні', x + w * 0.73, cy + 24, '700 12px system-ui,sans-serif', '#c9b8ff', 'center');
+
+  // Смужка до наступної вправи
+  const part = S.coins % PRICE;
+  shownBar += (part / PRICE - shownBar) * Math.min(1, dt * 5);
+  const bx = x + 16, by = y + 126, bw = w - 32, bh = 14;
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(bx, by, bw, bh, 7); ctx.fill();
+  ctx.fillStyle = '#ffd166'; rr(bx, by, Math.max(bh, bw * shownBar), bh, 7); ctx.fill();
+  txt(`до наступної: ${part} / ${PRICE} 🪙`, W / 2, by + bh / 2, '800 11px system-ui,sans-serif', '#fff', 'center');
+
+  // Спливаючий напис або топ спонсорів
+  if (pop && t - pop.t < (pop.big ? 4 : 2.5)) {
+    const a = t - pop.t, life = pop.big ? 4 : 2.5;
+    ctx.globalAlpha = Math.min(1, (life - a) * 2);
+    const sz = (pop.big ? 18 : 14) + Math.max(0, 1 - a * 4) * 6;
+    txt(pop.text, W / 2, y + h - 22, `900 ${sz}px system-ui,sans-serif`, pop.big ? '#ff8fb1' : '#ffd166', 'center');
+    ctx.globalAlpha = 1;
+  } else {
+    const top = Object.entries(S.sponsors).sort((a, b) => b[1] - a[1]).slice(0, 3), md = ['🥇', '🥈', '🥉'];
+    let line = top.length ? top.map(([n, v], i) => `${md[i]} ${n.length > 10 ? n.slice(0, 9) + '…' : n} ${v}`).join('   ') : 'Подаруй — і я зроблю вправу на камеру! 😅';
+    ctx.font = '700 13px system-ui,sans-serif'; while (ctx.measureText(line).width > w - 24 && line.length > 12) line = line.slice(0, -2);
+    txt(line, W / 2, y + h - 22, '700 13px system-ui,sans-serif', '#fff', 'center');
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+if (DEMO) {
+  const ns = ['Леся', 'Анна', 'Natali', 'BOIN', 'Микола', 'Даринка'];
+  const pick = () => ns[Math.floor(Math.random() * ns.length)];
+  setInterval(() => handle({ event: 'gift', data: { nickname: pick(), diamondCount: [1, 1, 5, 30, 100][Math.floor(Math.random() * 5)], repeatCount: 1, giftType: 2 } }), 2200);
+  setInterval(() => handle({ event: 'chat', data: { uniqueId: 'shapik_07', comment: '!готово' } }), 15000);
+}
+</script>
+</body>
+</html>
